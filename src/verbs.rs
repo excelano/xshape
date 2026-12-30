@@ -482,6 +482,90 @@ fn splice(row: &[String], at: usize, repl: &[String]) -> Vec<String> {
     out
 }
 
+/// Where the moved columns land. `Before`/`After` carry an anchor address the caller has not
+/// resolved yet, the same way every other verb takes a spec rather than an index.
+#[derive(Clone, Copy, Debug)]
+pub enum Place<'a> {
+    First,
+    Last,
+    Before(&'a str),
+    After(&'a str),
+}
+
+/// Move a set of columns to a new position, keeping every value and every column. This is the
+/// one verb that changes nothing but order — a permutation, so the output has the same columns,
+/// the same rows, and the same cells as the input.
+///
+/// Placement is relative (`--before`/`--after` an anchor column, or the two edges) rather than a
+/// full target order. A full order has to be restated in its entirety every time a column is
+/// added upstream, which is the condition a wide export is permanently in; naming only what
+/// moves and what it moves next to survives that (#4).
+///
+/// The moved columns take the order the caller wrote them in, not their order in the table, so
+/// `--cols '[c],[a]'` is also how you swap two columns. Columns nobody named keep their relative
+/// order among themselves.
+pub fn reorder(table: &Table, cols_spec: &str, place: Place<'_>) -> Result<Table> {
+    reorder_plan(table, cols_spec, place)?.collect(table)
+}
+
+pub fn reorder_plan(input: &impl Input, cols_spec: &str, place: Place<'_>) -> Result<Plan> {
+    let shape = input.shape();
+    let moving = addr::cols(cols_spec, &shape)?;
+
+    // A column named twice would be moved twice, which has no meaning — and silently keeping the
+    // first mention would make `--cols '[a],[a]'` quietly differ from what it says.
+    let mut seen = std::collections::HashSet::new();
+    for &c in &moving {
+        if !seen.insert(c) {
+            return Err(XshapeError::Input(format!(
+                "column {} is named more than once in --cols",
+                shape.col_label(c)
+            )));
+        }
+    }
+
+    // Everything not moving, in the order it already has.
+    let rest: Vec<usize> = (0..shape.ncols).filter(|c| !seen.contains(c)).collect();
+
+    let order: Vec<usize> = match place {
+        Place::First => moving.iter().chain(rest.iter()).copied().collect(),
+        Place::Last => rest.iter().chain(moving.iter()).copied().collect(),
+        Place::Before(spec) | Place::After(spec) => {
+            let anchor = addr::one_col(spec, &shape)?;
+            // Moving a column relative to itself has no answer, and picking one would be a guess.
+            if seen.contains(&anchor) {
+                return Err(XshapeError::Input(format!(
+                    "column {} is both moving and the anchor it moves next to",
+                    shape.col_label(anchor)
+                )));
+            }
+            let at = rest
+                .iter()
+                .position(|&c| c == anchor)
+                .expect("anchor is not in the moving set, so it is in the rest");
+            let cut = match place {
+                Place::Before(_) => at,
+                _ => at + 1,
+            };
+            let mut order = Vec::with_capacity(shape.ncols);
+            order.extend_from_slice(&rest[..cut]);
+            order.extend_from_slice(&moving);
+            order.extend_from_slice(&rest[cut..]);
+            order
+        }
+    };
+
+    let header = shape
+        .header
+        .as_ref()
+        .map(|_| order.iter().map(|&c| shape.col_label(c)).collect());
+    Ok(Plan {
+        header,
+        ncols: shape.ncols,
+        op: Op::Reorder { order },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,88 +918,4 @@ mod tests {
         assert_eq!(out.rows[0], vec!["jan", "5", "10"]);
         assert_eq!(out.rows[1], vec!["feb", "6", "20"]);
     }
-}
-
-/// Where the moved columns land. `Before`/`After` carry an anchor address the caller has not
-/// resolved yet, the same way every other verb takes a spec rather than an index.
-#[derive(Clone, Copy, Debug)]
-pub enum Place<'a> {
-    First,
-    Last,
-    Before(&'a str),
-    After(&'a str),
-}
-
-/// Move a set of columns to a new position, keeping every value and every column. This is the
-/// one verb that changes nothing but order — a permutation, so the output has the same columns,
-/// the same rows, and the same cells as the input.
-///
-/// Placement is relative (`--before`/`--after` an anchor column, or the two edges) rather than a
-/// full target order. A full order has to be restated in its entirety every time a column is
-/// added upstream, which is the condition a wide export is permanently in; naming only what
-/// moves and what it moves next to survives that (#4).
-///
-/// The moved columns take the order the caller wrote them in, not their order in the table, so
-/// `--cols '[c],[a]'` is also how you swap two columns. Columns nobody named keep their relative
-/// order among themselves.
-pub fn reorder(table: &Table, cols_spec: &str, place: Place<'_>) -> Result<Table> {
-    reorder_plan(table, cols_spec, place)?.collect(table)
-}
-
-pub fn reorder_plan(input: &impl Input, cols_spec: &str, place: Place<'_>) -> Result<Plan> {
-    let shape = input.shape();
-    let moving = addr::cols(cols_spec, &shape)?;
-
-    // A column named twice would be moved twice, which has no meaning — and silently keeping the
-    // first mention would make `--cols '[a],[a]'` quietly differ from what it says.
-    let mut seen = std::collections::HashSet::new();
-    for &c in &moving {
-        if !seen.insert(c) {
-            return Err(XshapeError::Input(format!(
-                "column {} is named more than once in --cols",
-                shape.col_label(c)
-            )));
-        }
-    }
-
-    // Everything not moving, in the order it already has.
-    let rest: Vec<usize> = (0..shape.ncols).filter(|c| !seen.contains(c)).collect();
-
-    let order: Vec<usize> = match place {
-        Place::First => moving.iter().chain(rest.iter()).copied().collect(),
-        Place::Last => rest.iter().chain(moving.iter()).copied().collect(),
-        Place::Before(spec) | Place::After(spec) => {
-            let anchor = addr::one_col(spec, &shape)?;
-            // Moving a column relative to itself has no answer, and picking one would be a guess.
-            if seen.contains(&anchor) {
-                return Err(XshapeError::Input(format!(
-                    "column {} is both moving and the anchor it moves next to",
-                    shape.col_label(anchor)
-                )));
-            }
-            let at = rest
-                .iter()
-                .position(|&c| c == anchor)
-                .expect("anchor is not in the moving set, so it is in the rest");
-            let cut = match place {
-                Place::Before(_) => at,
-                _ => at + 1,
-            };
-            let mut order = Vec::with_capacity(shape.ncols);
-            order.extend_from_slice(&rest[..cut]);
-            order.extend_from_slice(&moving);
-            order.extend_from_slice(&rest[cut..]);
-            order
-        }
-    };
-
-    let header = shape
-        .header
-        .as_ref()
-        .map(|_| order.iter().map(|&c| shape.col_label(c)).collect());
-    Ok(Plan {
-        header,
-        ncols: shape.ncols,
-        op: Op::Reorder { order },
-    })
 }
