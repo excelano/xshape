@@ -17,8 +17,6 @@ pub enum XshapeError {
     /// A pivot collision: two source rows would land in the same output cell. xshape never
     /// aggregates to resolve one — the message hands the job to xql.
     Collision(String),
-    /// A verb that is scaffolded but not yet implemented (Phase 3).
-    Unimplemented(String),
     /// Filesystem / CSV I/O.
     Io(String),
 }
@@ -29,7 +27,6 @@ impl fmt::Display for XshapeError {
             XshapeError::Address(m) => write!(f, "address error: {m}"),
             XshapeError::Input(m) => write!(f, "{m}"),
             XshapeError::Collision(m) => write!(f, "collision: {m}"),
-            XshapeError::Unimplemented(m) => write!(f, "not yet implemented: {m}"),
             XshapeError::Io(m) => write!(f, "{m}"),
         }
     }
