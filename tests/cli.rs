@@ -219,7 +219,10 @@ fn a_failed_in_place_edit_keeps_the_file_and_removes_the_temporary() {
     let path = temp_file("failed_in_place.csv", TABLE.as_bytes());
     let (_, stderr, code) = run(&["transpose", "-i=/missing/backup", &path]);
     assert_eq!(code, 1);
-    assert!(stderr.starts_with("xshape: "), "{stderr}");
+    assert!(
+        stderr.starts_with(&format!("xshape: {path}/missing/backup: ")),
+        "{stderr}"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), TABLE);
     assert!(!std::path::Path::new(&format!("{path}.xshape-tmp")).exists());
 }

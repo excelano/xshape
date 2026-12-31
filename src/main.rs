@@ -379,15 +379,19 @@ fn write_out(c: &Common, delim: u8, body: impl FnOnce(&mut Out) -> Result<()>) -
         (Some(suffix), Some(path)) => {
             let tmp = format!("{path}.xshape-tmp");
             let result = (|| {
-                let mut w = writer(Box::new(io::BufWriter::new(fs::File::create(&tmp)?)));
+                let mut w = writer(Box::new(io::BufWriter::new(
+                    fs::File::create(&tmp).map_err(at(&tmp))?,
+                )));
                 body(&mut w)?;
                 w.flush().map_err(write_err)?;
                 drop(w);
-                fs::set_permissions(&tmp, fs::metadata(path)?.permissions())?;
+                let permissions = fs::metadata(path).map_err(at(path))?.permissions();
+                fs::set_permissions(&tmp, permissions).map_err(at(&tmp))?;
                 if !suffix.is_empty() {
-                    fs::copy(path, format!("{path}{suffix}"))?;
+                    let backup = format!("{path}{suffix}");
+                    fs::copy(path, &backup).map_err(at(&backup))?;
                 }
-                Ok(fs::rename(&tmp, path)?)
+                fs::rename(&tmp, path).map_err(at(path))
             })();
             if result.is_err() {
                 let _ = fs::remove_file(&tmp);
@@ -395,6 +399,11 @@ fn write_out(c: &Common, delim: u8, body: impl FnOnce(&mut Out) -> Result<()>) -
             result
         }
     }
+}
+
+/// Name the file in an I/O error, which the OS message alone does not.
+fn at(path: &str) -> impl Fn(io::Error) -> XshapeError + '_ {
+    move |e| XshapeError::Io(format!("{path}: {e}"))
 }
 
 fn record<I>(w: &mut Out, cells: I) -> Result<()>
